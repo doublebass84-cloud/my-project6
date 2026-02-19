@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>시각장애인 횡단보도 안내 시스템</title>
+<script src="https://cdn.jsdelivr.net/npm/inferencejs@latest"></script>
+
+<style>
+body {
+    margin: 0;
+    text-align: center;
+    font-family: 'Malgun Gothic', sans-serif;
+    background: #111;
+    color: white;
+    overflow: hidden;
+}
+
+#container {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+
+video {
+    width: 100%;
+    height: 70%;
+    object-fit: cover;
+    background: #000;
+}
+
+#info {
+    height: 30%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.8rem;
+    font-weight: bold;
+    padding: 20px;
+    background: #222;
+    border-top: 4px solid #444;
+    word-break: keep-all;
+}
+</style>
+</head>
+
+<body>
+<div id="container">
+    <video id="video" autoplay muted playsinline></video>
+    <div id="info">시스템을 초기화 중입니다...</div>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const infoDiv = document.getElementById('info');
+
+let lastMsg = "";
+let lastSpeakTime = 0;
+let modelReady = false;
+
+/* -------------------------
+   1. 카메라 실행
+------------------------- */
+async function startCamera() {
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: "environment" }
+        });
+        video.srcObject = stream;
+
+        video.onloadedmetadata = () => {
+            video.play();
+        };
+
+    } catch (err) {
+        infoDiv.innerText = "카메라 접근이 거부되었습니다.";
+        console.error(err);
+    }
+}
+
+/* -------------------------
+   2. Roboflow 설정
+   🔥 아래 3개 반드시 입력
+------------------------- */
+
+const PROJECT_ID = "Find-crosswalks-and-blinkers-4";
+const VERSION = "1";
+const API_KEY = "m87sDm796qEvlsTNyazV";
+
+const engine = new inferencejs.InferenceEngine();
+const worker = engine.inferWorker(
+    PROJECT_ID,
+    VERSION,
+    API_KEY,
+    { confidence: 0.3 }
+);
+
+/* -------------------------
+   3. 예측 시작
+------------------------- */
+
+worker.on('ready', () => {
+    modelReady = true;
+    infoDiv.innerText = "모델 로딩 완료. 횡단보도를 찾는 중입니다.";
+    worker.start(video);
+});
+
+worker.on('predictions', (predictions) => {
+
+    if (!modelReady) return;
+
+    let crosswalk = null;
+    let trafficLight = null;
+
+    predictions.forEach(pred => {
+        if (pred.class === "crosswalk") crosswalk = pred;
+        if (pred.class === "green_light" || pred.class === "red_light")
+            trafficLight = pred;
+    });
+
+    let currentMsg = "";
+
+    /* -------------------------
+       4. 안전 우선 로직
+    ------------------------- */
+
+    if (trafficLight && trafficLight.class === "red_light") {
+        currentMsg = "빨간불입니다. 정지하세요.";
+    }
+
+    else if (trafficLight && trafficLight.class === "green_light") {
+
+        if (crosswalk) {
+
+            const y_min = crosswalk.y - (crosswalk.height / 2);
+            const screenHeight = video.videoHeight;
+            const ratio = y_min / screenHeight;
+
+            if (ratio > 0.85) {
+                currentMsg = "도착했습니다. 보도로 올라가세요.";
+            }
+            else if (ratio > 0.70) {
+                currentMsg = "2미터 남았습니다. 거의 다 왔습니다.";
+            }
+            else if (ratio > 0.55) {
+                currentMsg = "5미터 남았습니다. 계속 직진하세요.";
+            }
+            else {
+                currentMsg = "초록불입니다. 횡단보도를 건너는 중입니다.";
+            }
+
+        } else {
+            currentMsg = "초록불입니다. 전방에 횡단보도가 있습니다.";
+        }
+    }
+
+    else {
+        if (crosswalk) {
+            currentMsg = "횡단보도가 감지되었습니다. 신호등을 확인해주세요.";
+        } else {
+            currentMsg = "횡단보도를 찾는 중입니다.";
+        }
+    }
+
+    /* -------------------------
+       5. 화면 표시 + TTS
+    ------------------------- */
+
+    infoDiv.innerText = currentMsg;
+
+    if (
+        currentMsg !== lastMsg &&
+        currentMsg !== "" &&
+        Date.now() - lastSpeakTime > 2000
+    ) {
+        speak(currentMsg);
+        lastMsg = currentMsg;
+        lastSpeakTime = Date.now();
+    }
+
+});
+
+/* -------------------------
+   6. 음성 안내
+------------------------- */
+
+function speak(text) {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "ko-KR";
+    utterance.rate = 1.2;
+    window.speechSynthesis.speak(utterance);
+}
+
+/* -------------------------
+   7. 시작
+------------------------- */
+
+startCamera();
+
+</script>
+</body>
+</html>
